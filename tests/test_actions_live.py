@@ -11,6 +11,7 @@ import pytest
 from flo import (
     ActionInvokeOptions,
     ActionListOptions,
+    ActionListRunsOptions,
     ActionRegisterOptions,
     ActionStatusOptions,
     ActionType,
@@ -27,8 +28,8 @@ from flo import (
     WorkerAwaitOptions,
     WorkerFailOptions,
 )
-from flo.exceptions import NotFoundError
-from flo.types import TaskAssignment
+from flo.exceptions import BadRequestError, NotFoundError
+from flo.types import Reason, TaskAssignment
 
 
 def fresh_namespace() -> str:
@@ -120,8 +121,8 @@ async def test_live_action_round_trip(client: FloClient) -> None:
 
     info = await client.action.info("echo", ns)
     assert (info.version, info.timeout_ms, info.max_attempts) == (1, 5000, 3)
-    assert info.ready == 0 and not info.too_many_runs
-    assert info.completed == 2
+    assert (info.pending, info.running, info.completed) == (0, 0, 2)
+    assert info.latency_count == 2
 
 
 async def test_live_a_long_output_is_a_preview_and_its_history_holds_the_whole(
@@ -149,6 +150,49 @@ async def test_live_a_long_output_is_a_preview_and_its_history_holds_the_whole(
         RunHistoryOptions(namespace=ns, limit=1, newest_first=True, cursor=newest.cursor),
     )
     assert [(e.type, e.detail) for e in before.events] == [("action_settled", whole)]
+
+
+async def test_live_list_runs_pages_newest_first_and_a_run_is_deleted_once_it_ends(
+    client: FloClient,
+) -> None:
+    ns = fresh_namespace()
+    await client.action.register("echo", ActionType.USER, ActionRegisterOptions(namespace=ns))
+    ids = [
+        (await client.action.invoke("echo", str(i).encode(), ActionInvokeOptions(namespace=ns))).run_id
+        for i in range(5)
+    ]
+    task = await _await(client, ns)
+    await client.worker.complete("w1", task, b"done")
+    done = task.run
+
+    runs = []
+    options = ActionListRunsOptions(namespace=ns, limit=2)
+    for _ in range(10):
+        page = await client.action.list_runs("echo", options)
+        assert len(page.runs) <= 2
+        runs.extend(page.runs)
+        if page.cursor is None:
+            break
+        options.after = page.cursor
+    else:
+        pytest.fail("the cursor never ran out")
+    assert sorted(r.run_id for r in runs) == sorted(ids)
+    assert [r.created_at_ms for r in runs] == sorted((r.created_at_ms for r in runs), reverse=True)
+    for r in runs:
+        want = RunStatus.COMPLETED if r.run_id == done else RunStatus.PENDING
+        assert (r.status, r.completed_at_ms is not None) == (want, r.run_id == done), r
+
+    live = next(i for i in ids if i != done)
+    with pytest.raises(BadRequestError) as refused:
+        await client.action.run_delete(live, ns)
+    assert refused.value.reason == Reason.RUN_LIVE
+    await client.action.run_delete(done, ns)
+    with pytest.raises(NotFoundError):
+        await client.action.status(done, ActionStatusOptions(namespace=ns))
+    with pytest.raises(NotFoundError):
+        await client.action.run_delete(done, ns)
+    info = await client.action.info("echo", ns)
+    assert (info.pending, info.completed) == (4, 0)
 
 
 async def test_live_action_info_of_an_unknown_action_is_not_found(client: FloClient) -> None:

@@ -12,7 +12,7 @@ import struct
 from typing import TYPE_CHECKING, Any
 
 from .exceptions import IncompleteResponseError, ValidationError
-from .kv_body import decode_run_history_answer, encode_run_history_body
+from .kv_body import decode_empty_answer, decode_run_history_answer, encode_run_history_body
 from .types import (
     OpCode,
     RunHistoryOptions,
@@ -229,6 +229,24 @@ class WorkflowOperations:
             value,
         )
 
+    async def run_delete(self, run_id: str, namespace: str | None = None) -> None:
+        """Delete an ended run and its history; its id and idempotency key
+        may then start a new run.
+
+        Raises:
+            BadRequestError: The run hasn't ended (``reason`` is
+                ``Reason.RUN_LIVE``); cancel it first.
+            NotFoundError: No run has that id, a delete resent after it
+                applied included.
+        """
+        response = await self._client._send_and_check(
+            OpCode.WORKFLOW_RUN_DELETE,
+            self._client.get_namespace(namespace),
+            run_id.encode("utf-8"),
+            b"",
+        )
+        decode_empty_answer("workflow.run_delete", response.data)
+
     async def history(
         self, run_id: str, options: RunHistoryOptions | None = None
     ) -> RunHistoryPage:
@@ -266,7 +284,7 @@ class WorkflowOperations:
         Returns:
             WorkflowListRunsResult with the page's runs and the next page's
             cursor, None on the last page. Page until ``has_more`` is False,
-            not until a page comes back short.
+            not until a page comes back short or empty.
         """
         opts = options or WorkflowListRunsOptions()
         namespace = self._client.get_namespace(opts.namespace)

@@ -21,6 +21,9 @@ from .types import (
     MAX_WAIT_MS,
     ActionInfo,
     ActionListEntry,
+    ActionRunCursor,
+    ActionRunEntry,
+    ActionRunListResult,
     ActionRunStatus,
     Condition,
     DeadLetter,
@@ -143,6 +146,9 @@ _TABLE_OPS = frozenset(
         OpCode.ACTION_TOUCH,
         OpCode.ACTION_INFO,
         OpCode.ACTION_HISTORY,
+        OpCode.ACTION_LIST_RUNS,
+        OpCode.ACTION_RUN_DELETE,
+        OpCode.WORKFLOW_RUN_DELETE,
         OpCode.WORKER_LIST,
         OpCode.WORKER_INFO,
         OpCode.STREAM_GROUP_LIST,
@@ -1001,15 +1007,16 @@ def decode_touch_answer(data: bytes) -> int:
 
 
 def decode_action_info_answer(data: bytes) -> ActionInfo:
-    """action.info's answer: the definition, ready counts, then the optional
-    run counts and latency."""
+    """action.info's answer: the definition, five run counts,
+    latency_sampled and latency_count, then four optional latencies."""
     op = "action.info"
     a = _Answer(op, data)
     owner = _text(a, op, a.bytes16())
     version, timeout_ms, max_attempts = a.u32(), a.u64(), a.u32()
-    created_at_ms, ready = a.i64(), a.u64()
-    ready_capped, too_many_runs = a.flag(), a.flag()
-    rest = [a.u64() if a.present() else None for _ in range(9)]
+    created_at_ms = a.i64()
+    pending, running, completed, failed, timed_out = (a.u64() for _ in range(5))
+    latency_sampled, latency_count = a.flag(), a.u64()
+    latencies = [a.u64() if a.present() else None for _ in range(4)]
     a.done()
     return ActionInfo(
         owner=owner,
@@ -1017,19 +1024,85 @@ def decode_action_info_answer(data: bytes) -> ActionInfo:
         timeout_ms=timeout_ms,
         max_attempts=max_attempts,
         created_at_ms=created_at_ms,
-        ready=ready,
-        ready_capped=ready_capped,
-        too_many_runs=too_many_runs,
-        running=rest[0],
-        completed=rest[1],
-        failed=rest[2],
-        timed_out=rest[3],
-        latency_count=rest[4],
-        latency_avg_ms=rest[5],
-        latency_p50_ms=rest[6],
-        latency_p95_ms=rest[7],
-        latency_max_ms=rest[8],
+        pending=pending,
+        running=running,
+        completed=completed,
+        failed=failed,
+        timed_out=timed_out,
+        latency_sampled=latency_sampled,
+        latency_count=latency_count,
+        latency_avg_ms=latencies[0],
+        latency_p50_ms=latencies[1],
+        latency_p95_ms=latencies[2],
+        latency_max_ms=latencies[3],
     )
+
+
+# The most runs one action.list_runs page holds.
+MAX_ACTION_LIST_RUNS_LIMIT = 1024
+# The longest action run id a page or cursor holds.
+_MAX_ACTION_RUN_ID = 42
+
+
+def encode_action_list_runs_body(limit: int | None, after: ActionRunCursor | None) -> bytes:
+    """action.list_runs' request: limit (None sent absent, for the server's
+    100), then after: [present][created_at_ms:i64][run: u8 length]."""
+    most = MAX_ACTION_LIST_RUNS_LIMIT
+    body = b"\x00" if limit is None else _limit("list runs limit", limit, most)
+    if after is None:
+        return body + b"\x00"
+    run = after.run_id.encode("utf-8")
+    if not 1 <= len(run) <= _MAX_ACTION_RUN_ID:
+        raise ValidationError(f"a cursor's run id is 1..{_MAX_ACTION_RUN_ID} bytes, got {len(run)}")
+    at = after.created_at_ms
+    if not isinstance(at, int) or isinstance(at, bool) or not -(1 << 63) <= at < (1 << 63):
+        raise ValidationError(f"a cursor's created_at_ms must be an i64, got {at!r}")
+    return body + b"\x01" + struct.pack("<q", after.created_at_ms) + bytes([len(run)]) + run
+
+
+def _action_run_cursor(a: _Answer, op: str) -> ActionRunCursor | None:
+    if not a.present():
+        return None
+    created_at_ms = a.i64()
+    run_id = _text(a, op, a.bytes8())
+    if not run_id:
+        raise IncompleteResponseError(f"{op} answer has a cursor with no run id")
+    return ActionRunCursor(created_at_ms=created_at_ms, run_id=run_id)
+
+
+def decode_action_list_runs_answer(data: bytes) -> ActionRunListResult:
+    """action.list_runs' answer: [count:u16]([run: u8 length][status:u8]
+    [created_at_ms:i64][started_at_ms?][completed_at_ms?])*[cursor?]."""
+    op = "action.list_runs"
+    a = _Answer(op, data)
+    count = a.u16()
+    if count > MAX_ACTION_LIST_RUNS_LIMIT:
+        raise IncompleteResponseError(f"{op} answer lists {count} runs")
+    runs: list[ActionRunEntry] = []
+    for _ in range(count):
+        run_id = _text(a, op, a.bytes8())
+        code = a.u8()
+        try:
+            status = RunStatus(code)
+        except ValueError as e:
+            raise IncompleteResponseError(
+                f"{op} answer has a run status {code} this client doesn't know"
+            ) from e
+        created_at_ms = a.i64()
+        started_at_ms = a.i64() if a.present() else None
+        completed_at_ms = a.i64() if a.present() else None
+        runs.append(
+            ActionRunEntry(
+                run_id=run_id,
+                status=status,
+                created_at_ms=created_at_ms,
+                started_at_ms=started_at_ms,
+                completed_at_ms=completed_at_ms,
+            )
+        )
+    cursor = _action_run_cursor(a, op)
+    a.done()
+    return ActionRunListResult(runs=runs, cursor=cursor)
 
 
 def decode_group_list_answer(data: bytes) -> StreamGroupListResult:

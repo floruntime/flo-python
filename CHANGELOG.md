@@ -7,9 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The server's op table hash is now `0xaaef4dfa38d45632`, the hash of flo `0bc90b34`; this SDK and older servers refuse each other.
+The server's op table hash is now `0x3d5d24f04b93fe12`, the hash of flo `bf2204b2` (v0.1.0-dev.24); this SDK and older servers refuse each other.
 
 ### Added
+
+- `action.list_runs(name, ActionListRunsOptions)`: a page of an action's
+  runs, newest first (`ActionRunListResult`: `runs` of `ActionRunEntry`,
+  `cursor`, `None` on the last page); `limit` 1..1024. Pass the page's
+  `cursor` as the next `after`. A page can hold none while more follow
+- `action.run_delete(run_id)` and `workflow.run_delete(run_id)`: delete an
+  ended run and its history. A run that hasn't ended is refused
+  `BadRequestError` with the new `Reason.RUN_LIVE` (39); a run the server
+  doesn't hold is `NotFoundError`
+- A `workflow.list_runs` page can hold no runs while `has_more` is set: read
+  on until it isn't
 
 - `action.history(run_id, RunHistoryOptions)`: a page of an action run's
   history, its invoke, deliveries, failures and result, in order
@@ -26,7 +37,9 @@ The server's op table hash is now `0xaaef4dfa38d45632`, the hash of flo `0bc90b3
 - A history read may be held up to 5 s while the run's history catches up;
   the client waits that long on top of its timeout
 - A register past the node's memory is refused `LimitError` with reason
-  `MEMORY_BUDGET`; the server has no count caps on actions or workflows
+  `MEMORY_BUDGET`; the server has no count caps on actions or workflows.
+  `LimitError`'s docstring no longer calls it terminal: the client doesn't
+  retry it, but the same request may succeed once something is deleted
 - Documented the name caps: a workflow name over 256 bytes is refused at
   create and start, an action name over 256 bytes at register
   (`BadRequestError`), and a workflow step calling an action named longer
@@ -41,6 +54,11 @@ The server's op table hash is now `0xaaef4dfa38d45632`, the hash of flo `0bc90b3
   request. `RunHistoryOptions` (`limit`, `cursor`, `newest_first`, each `None`
   for the server's default) replaces `WorkflowHistoryOptions`. A `limit`
   outside 1..1000 raises `ValidationError` before sending
+- `ActionInfo` follows the server's new answer: `pending`, `running`,
+  `completed`, `failed` and `timed_out` are plain counts of every run;
+  `latency_count` is a plain count, and `latency_sampled` says the latencies
+  are of the newest completed runs only. `ready`, `ready_capped` and
+  `too_many_runs` are gone
 - `Reason.TOO_MANY_ACTIONS` (33), `TOO_MANY_WORKFLOW_DEFINITIONS` (34) and
   `TOO_MANY_WORKFLOW_RUNS` (35) are gone; the other reasons keep their numbers
 

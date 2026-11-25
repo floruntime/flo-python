@@ -19,7 +19,7 @@ VERSION: int = 0x03
 # header. A server built from another table refuses the request, and its
 # answers carry its own hash, which this SDK refuses. CI's live tests run
 # against the flo commit in .github/flo-ref.env: change both in one commit.
-TABLE_HASH: int = 0xAAEF4DFA38D45632
+TABLE_HASH: int = 0x3D5D24F04B93FE12
 # Response header flag: a shard that can't apply its next entry (halted at
 # it, or blocked reading it from disk) answered a read from its state just
 # before that entry. The read succeeded.
@@ -100,6 +100,9 @@ class Reason(IntEnum):
     # A repair skipped the entry or channel message that carried the request:
     # it never runs, on any node.
     SKIPPED_BY_REPAIR = 38
+    # A run delete named a run that hasn't ended (BadRequestError): delete an
+    # action run once it ends, cancel a workflow run first.
+    RUN_LIVE = 39
 
     @classmethod
     def _missing_(cls, value: object) -> "Reason | None":
@@ -277,6 +280,7 @@ class OpCode(IntEnum):
     ACTION_TOUCH = 0x30D
     ACTION_INFO = 0x30F
     ACTION_HISTORY = 0x310
+    ACTION_RUN_DELETE = 0x311
 
     # ── Workers (0x320 – 0x33F) ──
     WORKER_REGISTER = 0x320
@@ -298,6 +302,7 @@ class OpCode(IntEnum):
     WORKFLOW_DISABLE = 0x348
     WORKFLOW_ENABLE = 0x349
     WORKFLOW_LIST_DEFINITIONS = 0x34A
+    WORKFLOW_RUN_DELETE = 0x34B
 
     # ── Processing (0x360 – 0x37F) ──
     PROCESSING_SUBMIT = 0x360
@@ -1493,24 +1498,23 @@ class ActionListResult:
 @dataclass
 class ActionInfo:
     """An action's definition, its runs by status and how long completed runs
-    took. ``ready`` is counted up to 100,000 (``ready_capped`` past that).
-    With ``too_many_runs`` (its shard holds more than 10,000 of the
-    namespace's runs) the other counts and the latency are None; the latency
-    is None too until a run completes."""
+    took. ``pending`` counts the runs waiting for a worker, ``running`` those
+    a worker holds. The latencies are of ``latency_count`` completed runs,
+    None until one completes; ``latency_sampled`` says they are of the newest
+    completed runs only, not every one."""
 
     owner: str
     version: int
     timeout_ms: int
     max_attempts: int
     created_at_ms: int
-    ready: int
-    ready_capped: bool
-    too_many_runs: bool
-    running: int | None = None
-    completed: int | None = None
-    failed: int | None = None
-    timed_out: int | None = None
-    latency_count: int | None = None
+    pending: int
+    running: int
+    completed: int
+    failed: int
+    timed_out: int
+    latency_sampled: bool
+    latency_count: int
     latency_avg_ms: int | None = None
     latency_p50_ms: int | None = None
     latency_p95_ms: int | None = None
@@ -1799,6 +1803,47 @@ class WorkflowCancelOptions:
     """Options for cancelling a workflow."""
 
     namespace: str | None = None
+
+
+@dataclass
+class ActionRunCursor:
+    """Where an action runs page ended: the next page starts after it."""
+
+    created_at_ms: int
+    run_id: str
+
+
+@dataclass
+class ActionListRunsOptions:
+    """Options for a page of an action's runs. ``limit`` is 1..1024; None
+    takes the server's 100. ``after`` is the last page's ``cursor``, None to
+    start from the newest run."""
+
+    namespace: str | None = None
+    limit: int | None = None
+    after: ActionRunCursor | None = None
+
+
+@dataclass
+class ActionRunEntry:
+    """One run in an action runs page. Times are ms since the epoch;
+    ``started_at_ms`` is None before a worker takes it, ``completed_at_ms``
+    while it runs."""
+
+    run_id: str
+    status: RunStatus
+    created_at_ms: int
+    started_at_ms: int | None = None
+    completed_at_ms: int | None = None
+
+
+@dataclass
+class ActionRunListResult:
+    """A page of an action's runs, newest first. It can hold fewer than the
+    limit, even none, while ``cursor`` is set: read on until it is None."""
+
+    runs: list[ActionRunEntry]
+    cursor: ActionRunCursor | None = None
 
 
 @dataclass
