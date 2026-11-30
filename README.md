@@ -746,9 +746,9 @@ info = await client.action.info("process-image")
 print(info.pending, info.running, info.completed, info.latency_p95_ms)
 ```
 
-`info.latency_count` counts the completed runs the latencies are of (they
-are `None` when none completed); `latency_sampled` says they are of the
-newest completed runs only.
+`info.latency_count` counts the worker-completed runs, among the action's
+newest 10,000 runs, that the latencies are of (they are `None` while
+`latency_count` is 0); `latency_sampled` says older runs weren't read.
 
 ### List and Delete Runs
 

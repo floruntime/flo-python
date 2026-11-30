@@ -1499,9 +1499,9 @@ class ActionListResult:
 class ActionInfo:
     """An action's definition, its runs by status and how long completed runs
     took. ``pending`` counts the runs waiting for a worker, ``running`` those
-    a worker holds. The latencies are of ``latency_count`` completed runs,
-    None until one completes; ``latency_sampled`` says they are of the newest
-    completed runs only, not every one."""
+    a worker holds. The latencies are of the ``latency_count``
+    worker-completed runs among its newest 10,000 runs, None while
+    ``latency_count`` is 0; ``latency_sampled`` says older runs weren't read."""
 
     owner: str
     version: int
