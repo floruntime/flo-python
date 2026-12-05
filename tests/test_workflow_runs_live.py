@@ -17,7 +17,8 @@ from flo import (
     WorkflowStartOptions,
     WorkflowStatusOptions,
 )
-from flo.exceptions import ConflictError
+from flo.exceptions import BadRequestError, ConflictError, NotFoundError
+from flo.types import Reason
 
 LIMIT = 3
 
@@ -74,6 +75,47 @@ async def list_all(client: FloClient, ns: str, workflow: str | None) -> list[Wor
 def assert_newest_first(runs: list[WorkflowRunEntry]) -> None:
     order = [(-r.created_at, r.run_id) for r in runs]
     assert order == sorted(order), "runs are not newest first (then by id)"
+
+
+async def test_a_run_is_deleted_only_once_it_ends(client: FloClient) -> None:
+    ns = fresh_namespace()
+    await create(client, ns, "rd-wf")
+    run_id = await client.workflow.start("rd-wf", "{}", WorkflowStartOptions(namespace=ns))
+    with pytest.raises(BadRequestError) as refused:
+        await client.workflow.run_delete(run_id, ns)
+    assert refused.value.reason == Reason.RUN_LIVE
+    await client.workflow.cancel(run_id, options=WorkflowCancelOptions(namespace=ns))
+    await client.workflow.run_delete(run_id, ns)
+    with pytest.raises(NotFoundError):
+        await client.workflow.status(run_id, WorkflowStatusOptions(namespace=ns))
+    with pytest.raises(NotFoundError):
+        await client.workflow.run_delete(run_id, ns)
+
+
+async def test_a_run_by_a_chosen_id_is_deleted_on_any_shard_and_its_id_starts_again(
+    client: FloClient,
+) -> None:
+    ns = fresh_namespace()
+    for w in "abcdef":
+        name, run_id = f"rdc-{w}", f"chosen-{w}"
+        await create(client, ns, name)
+        started = await client.workflow.start(
+            name, "{}", WorkflowStartOptions(namespace=ns, run_id=run_id)
+        )
+        assert started == run_id
+        with pytest.raises(BadRequestError) as refused:
+            await client.workflow.run_delete(run_id, ns)
+        assert refused.value.reason == Reason.RUN_LIVE
+        await client.workflow.cancel(run_id, options=WorkflowCancelOptions(namespace=ns))
+        await client.workflow.run_delete(run_id, ns)
+        with pytest.raises(NotFoundError):
+            await client.workflow.status(run_id, WorkflowStatusOptions(namespace=ns))
+        with pytest.raises(NotFoundError):
+            await client.workflow.run_delete(run_id, ns)
+        again = await client.workflow.start(
+            name, "{}", WorkflowStartOptions(namespace=ns, run_id=run_id)
+        )
+        assert again == run_id
 
 
 async def test_list_runs_pages_every_run_once_newest_first(client: FloClient) -> None:

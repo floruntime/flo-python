@@ -743,8 +743,39 @@ if status.output_truncated:
 
 # An action's definition, its runs by status and its completed runs' latency
 info = await client.action.info("process-image")
-print(info.ready, info.running, info.completed, info.latency_p95_ms)
+print(info.pending, info.running, info.completed, info.latency_p95_ms)
 ```
+
+`info.latency_count` counts the worker-completed runs, among the action's
+newest 10,000 runs, that the latencies are of (they are `None` while
+`latency_count` is 0); `latency_sampled` says older runs weren't read.
+
+### List and Delete Runs
+
+```python
+from flo import ActionListRunsOptions
+
+# An action's runs a page at a time, newest first
+opts = ActionListRunsOptions(limit=100)  # 1..1024; None is the server's 100
+while True:
+    page = await client.action.list_runs("process-image", opts)
+    for run in page.runs:
+        print(run.run_id, run.status.name, run.created_at_ms, run.completed_at_ms)
+    if page.cursor is None:
+        break
+    opts.after = page.cursor
+```
+
+A page can hold fewer runs than `limit`, even none, while more follow: read
+on until `cursor` is `None`.
+
+Run history is kept until it is deleted. `client.action.run_delete(run_id)`
+and `client.workflow.run_delete(run_id)` delete an ended run and its history;
+a deleted action run's id may then name a new run, and a deleted workflow
+run's id and idempotency key may start one. A run that hasn't ended is
+refused `BadRequestError` with `reason == Reason.RUN_LIVE`: delete an action
+run once it ends, cancel a workflow run first. A run the server doesn't hold,
+a delete resent after it applied included, is `NotFoundError`.
 
 ### List and Delete Actions
 

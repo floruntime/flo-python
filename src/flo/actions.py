@@ -13,6 +13,7 @@ from .kv_body import (
     decode_action_info_answer,
     decode_action_invoke_answer,
     decode_action_list_answer,
+    decode_action_list_runs_answer,
     decode_action_status_answer,
     decode_await_answer,
     decode_empty_answer,
@@ -20,6 +21,7 @@ from .kv_body import (
     decode_touch_answer,
     decode_worker_info_answer,
     decode_worker_list_answer,
+    encode_action_list_runs_body,
     encode_await_body,
     encode_complete_body,
     encode_fail_body,
@@ -34,7 +36,9 @@ from .types import (
     ActionInvokeResult,
     ActionListOptions,
     ActionListResult,
+    ActionListRunsOptions,
     ActionRegisterOptions,
+    ActionRunListResult,
     ActionRunStatus,
     ActionStatusOptions,
     ActionType,
@@ -218,6 +222,47 @@ class ActionOperations:
 
         actions, cursor = decode_action_list_answer(response.data)
         return ActionListResult(actions=actions, cursor=cursor)
+
+    async def list_runs(
+        self,
+        name: str,
+        options: ActionListRunsOptions | None = None,
+    ) -> ActionRunListResult:
+        """A page of an action's runs, newest first.
+
+        Page by passing the page's ``cursor`` as the next ``after`` until it
+        is None; a page can hold fewer than ``limit``, even none, while more
+        follow.
+
+        Raises:
+            ValidationError: ``limit`` is outside 1..1024, or ``after``'s
+                run id is empty or longer than 42 bytes.
+        """
+        opts = options or ActionListRunsOptions()
+        response = await self._client._send_and_check(
+            OpCode.ACTION_LIST_RUNS,
+            self._client.get_namespace(opts.namespace),
+            name.encode("utf-8"),
+            encode_action_list_runs_body(opts.limit, opts.after),
+        )
+        return decode_action_list_runs_answer(response.data)
+
+    async def run_delete(self, run_id: str, namespace: str | None = None) -> None:
+        """Delete an ended run and its history; its id may then name a new run.
+
+        Raises:
+            BadRequestError: The run hasn't ended (``reason`` is
+                ``Reason.RUN_LIVE``); delete it once it ends.
+            NotFoundError: No run has that id, a delete resent after it
+                applied included.
+        """
+        response = await self._client._send_and_check(
+            OpCode.ACTION_RUN_DELETE,
+            self._client.get_namespace(namespace),
+            run_id.encode("utf-8"),
+            b"",
+        )
+        decode_empty_answer("action.run_delete", response.data)
 
     async def info(self, name: str, namespace: str | None = None) -> ActionInfo:
         """An action's definition, its runs by status and how long its

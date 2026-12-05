@@ -20,11 +20,13 @@ from flo.exceptions import (
 )
 from flo.kv_body import (
     decode_action_info_answer,
+    decode_action_list_runs_answer,
     decode_await_answer,
     decode_group_list_answer,
     decode_group_members_answer,
     decode_peek_answer,
     decode_touch_answer,
+    encode_action_list_runs_body,
     encode_await_body,
     encode_complete_body,
     encode_fail_body,
@@ -33,7 +35,16 @@ from flo.kv_body import (
     encode_touch_body,
     is_table_op,
 )
-from flo.types import HEADER_SIZE, GroupMemberState, OpCode, Ran, Reason, StatusCode
+from flo.types import (
+    HEADER_SIZE,
+    ActionRunCursor,
+    GroupMemberState,
+    OpCode,
+    Ran,
+    Reason,
+    RunStatus,
+    StatusCode,
+)
 from flo.wire import REQUEST_HEADER_FORMAT
 
 from .test_result_resend import NO_TASK, TASK, _str16, task_answer
@@ -141,34 +152,71 @@ def test_a_touch_names_only_the_delivery() -> None:
 
 
 def test_action_info_decodes_its_counts_and_latency() -> None:
-    head = _str16("payments") + struct.pack("<IQIqQ", 2, 5000, 3, 77, 4) + b"\x00\x00"
-    some = b"".join(b"\x01" + struct.pack("<Q", v) for v in (1, 9, 2, 0, 9, 40, 30, 90, 120))
-    info = decode_action_info_answer(head + some)
+    head = _str16("payments") + struct.pack("<IQIq", 2, 5000, 3, 77)
+    counts = struct.pack("<5Q", 4, 1, 9, 2, 0)
+    some = b"".join(b"\x01" + struct.pack("<Q", v) for v in (40, 30, 90, 120))
+    info = decode_action_info_answer(head + counts + b"\x01" + struct.pack("<Q", 9) + some)
     assert (info.owner, info.version, info.timeout_ms, info.max_attempts) == (
         "payments",
         2,
         5000,
         3,
     )
-    assert (info.created_at_ms, info.ready, info.ready_capped, info.too_many_runs) == (
-        77,
+    assert info.created_at_ms == 77
+    assert (info.pending, info.running, info.completed, info.failed, info.timed_out) == (
         4,
-        False,
-        False,
+        1,
+        9,
+        2,
+        0,
     )
-    assert (info.running, info.completed, info.failed, info.timed_out) == (1, 9, 2, 0)
-    assert (info.latency_count, info.latency_p95_ms, info.latency_max_ms) == (9, 90, 120)
-    # Too many runs: no counts.
-    capped = head[:-2] + b"\x01\x01" + b"\x00" * 9
-    info = decode_action_info_answer(capped)
-    assert (info.ready_capped, info.too_many_runs, info.running, info.latency_avg_ms) == (
-        True,
-        True,
-        None,
-        None,
-    )
+    assert (info.latency_sampled, info.latency_count) == (True, 9)
+    assert (info.latency_avg_ms, info.latency_p95_ms, info.latency_max_ms) == (40, 90, 120)
+    # None completed: no latencies.
+    none = head + counts + b"\x00" + struct.pack("<Q", 0) + b"\x00" * 4
+    info = decode_action_info_answer(none)
+    assert (info.latency_sampled, info.latency_count, info.latency_avg_ms) == (False, 0, None)
     with pytest.raises(IncompleteResponseError):
-        decode_action_info_answer(capped[:-1])
+        decode_action_info_answer(none[:-1])
+
+
+def test_action_list_runs_codes_its_request_and_reads_its_page() -> None:
+    assert encode_action_list_runs_body(None, None) == b"\x00\x00"
+    assert encode_action_list_runs_body(2, ActionRunCursor(created_at_ms=9, run_id="r1")) == (
+        b"\x01" + struct.pack("<I", 2) + b"\x01" + struct.pack("<q", 9) + b"\x02r1"
+    )
+    for limit in (0, 1025):
+        with pytest.raises(ValidationError):
+            encode_action_list_runs_body(limit, None)
+    with pytest.raises(ValidationError):
+        encode_action_list_runs_body(None, ActionRunCursor(created_at_ms=0, run_id=""))
+
+    runs = (
+        struct.pack("<H", 2)
+        + b"\x02r3\x01" + struct.pack("<q", 30) + b"\x01" + struct.pack("<q", 31) + b"\x00"
+        + b"\x02r2\x02" + struct.pack("<q", 20) + b"\x01" + struct.pack("<q", 21) + b"\x01" + struct.pack("<q", 22)
+    )
+    page = decode_action_list_runs_answer(runs + b"\x01" + struct.pack("<q", 20) + b"\x02r2")
+    assert [(r.run_id, r.status, r.created_at_ms, r.started_at_ms, r.completed_at_ms) for r in page.runs] == [
+        ("r3", RunStatus.RUNNING, 30, 31, None),
+        ("r2", RunStatus.COMPLETED, 20, 21, 22),
+    ]
+    assert page.cursor == ActionRunCursor(created_at_ms=20, run_id="r2")
+    # No runs while more follow is a page, not the end.
+    empty = decode_action_list_runs_answer(b"\x00\x00\x01" + struct.pack("<q", 5) + b"\x01x")
+    assert (empty.runs, empty.cursor) == ([], ActionRunCursor(created_at_ms=5, run_id="x"))
+    assert decode_action_list_runs_answer(b"\x00\x00\x00").cursor is None
+    for bad in (
+        runs,  # no cursor byte
+        b"\x01\x00\x01r\x06" + struct.pack("<q", 0) + b"\x00\x00\x00",  # status past timed_out
+        b"\x00\x00\x01" + struct.pack("<q", 5) + b"\x00",  # a cursor with no run id
+    ):
+        with pytest.raises(IncompleteResponseError):
+            decode_action_list_runs_answer(bad)
+    assert Reason.RUN_LIVE == 39
+    for op in (OpCode.ACTION_LIST_RUNS, OpCode.ACTION_RUN_DELETE, OpCode.WORKFLOW_RUN_DELETE):
+        assert is_table_op(op)
+    assert (OpCode.ACTION_RUN_DELETE, OpCode.WORKFLOW_RUN_DELETE) == (0x311, 0x34B)
 
 
 def test_a_group_list_decodes_each_group() -> None:

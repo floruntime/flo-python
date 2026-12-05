@@ -293,8 +293,9 @@ class LimitError(ServerError):
     (today MEMORY_BUDGET: a write, an action's register among them, past its
     node's memory budget) and the message says more. It never ran.
 
-    Terminal: retrying won't clear it, so the client never retries it.
-    Deleting something, or giving the node more memory, clears it. For a
+    Not retried by the client: sending it again at once won't clear it.
+    Deleting something, or giving the node more memory, does; the same
+    request may then succeed. For a
     worker, start() fails with the limit error; a limit hit while running is
     logged and backed off.
     """
