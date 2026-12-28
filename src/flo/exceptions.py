@@ -52,6 +52,29 @@ class InvalidEndpointError(FloError):
     pass
 
 
+class InvalidApiKeyError(FloError):
+    """``api_key`` or ``FLO_API_KEY`` isn't a Flo key. Nothing was sent, and
+    the error doesn't hold the text."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "not a Flo key: it is flo_key_ and 80 more letters and digits, "
+            "as `flo auth key create` prints it"
+        )
+
+
+class KeyOffLoopbackError(FloError):
+    """The client has a key and the server isn't on this machine. The
+    connection isn't encrypted, so nothing was sent."""
+
+    def __init__(self, address: str) -> None:
+        super().__init__(
+            f"the connection to {address} isn't encrypted, so the key would cross the network in "
+            "clear; if only trusted hosts can reach that network, pass trusted_network=True or "
+            "set FLO_PLAINTEXT_CLIENTS=trusted-network"
+        )
+
+
 class UnexpectedEofError(FloError):
     """Unexpected end of stream while reading from server."""
 
@@ -196,7 +219,8 @@ class StaleNotFoundError(NotFoundError):
 class NoNamespaceError(ServerError):
     """The namespace the request names doesn't exist. Not a NotFoundError,
     which means a missing key, so a missing namespace never reads as an
-    absent key."""
+    absent key. Also raised for any request whose key has no role on the
+    namespace. Never sent again."""
 
     def __init__(self, message: str = StatusCode.NO_NAMESPACE.message()):
         super().__init__(message, StatusCode.NO_NAMESPACE)
@@ -227,10 +251,20 @@ class StaleReportError(ConflictError):
 
 
 class UnauthorizedError(ServerError):
-    """Authentication required or failed."""
+    """The request was refused for its key: the server asks for one and the
+    client has none (reason NO_KEY), or its key doesn't work there (reason
+    BAD_KEY). Never sent again."""
 
     def __init__(self, message: str = "Unauthorized"):
         super().__init__(message, StatusCode.UNAUTHORIZED)
+
+
+class ForbiddenError(ServerError):
+    """The key's role on the namespace is too low for the request (reason
+    ROLE_TOO_LOW). Never sent again."""
+
+    def __init__(self, message: str = StatusCode.FORBIDDEN.message()):
+        super().__init__(message, StatusCode.FORBIDDEN)
 
 
 class OverloadedError(ServerError):
@@ -290,14 +324,13 @@ class OutcomePendingError(ServerError):
 
 class LimitError(ServerError):
     """The node or shard is at one of its limits; ``reason`` names which
-    (today MEMORY_BUDGET: a write, an action's register among them, past its
-    node's memory budget) and the message says more. It never ran.
+    and the message says more. It never ran.
 
-    Not retried by the client: sending it again at once won't clear it.
-    Deleting something, or giving the node more memory, does; the same
-    request may then succeed. For a
-    worker, start() fails with the limit error; a limit hit while running is
-    logged and backed off.
+    Sending it again at once won't clear it, so the client doesn't; deleting
+    something, or the operator raising the limit, does. Only reasons
+    START_RATE and STARTS_BUSY pass in moments: the client retries them, and
+    raises this once its retries ran out. For a worker, start() fails with the
+    limit error; a limit hit while running is logged and backed off.
     """
 
     def __init__(self, message: str = StatusCode.LIMIT.message()):
@@ -390,6 +423,7 @@ def _error_for(status: StatusCode, message: str) -> ServerError:
         StatusCode.BAD_REQUEST: BadRequestError,
         StatusCode.CONFLICT: ConflictError,
         StatusCode.UNAUTHORIZED: UnauthorizedError,
+        StatusCode.FORBIDDEN: ForbiddenError,
         StatusCode.OVERLOADED: OverloadedError,
         StatusCode.UNAVAILABLE: UnavailableError,
         StatusCode.OUTCOME_PENDING: OutcomePendingError,

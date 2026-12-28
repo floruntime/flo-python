@@ -142,8 +142,12 @@ async def test_live_a_raw_floql_answer_past_4096_points_is_refused(
 
 
 async def test_live_floql_aggregates_within_its_cap(client: FloClient, written: Written) -> None:
-    [series] = await client.ts.floql(f"{written.measurement}[1h] | count()")
-    assert sum(p.value for p in series.points) == POINTS
+    series = await client.ts.floql(f"{written.measurement}[1h] | count()")
+    # One series for each tag set, named after it.
+    assert {s.key: sum(p.value for p in s.points) for s in series} == {
+        f"{written.measurement},host={h}": written.hosts.count(h) for h in range(SERIES)
+    }
+    assert len(series) == SERIES
 
 
 async def test_live_a_time_that_isnt_a_whole_ms_reads_back_exactly(client: FloClient) -> None:

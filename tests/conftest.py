@@ -15,6 +15,9 @@ from flo import ActionContext, ActionResult, FloClient
 from flo.worker import ActionWorker
 
 FLO_ENDPOINT = os.environ.get("FLO_ENDPOINT", "localhost:4453")
+# The key the live servers take, if they ask for one. Not FLO_API_KEY, which
+# the tests with a stand-in server would send too.
+FLO_LIVE_API_KEY = os.environ.get("FLO_LIVE_API_KEY") or None
 # CI provides a server (the pinned flo release), so a missing one is a
 # failure there, not a skip.
 IN_CI = bool(os.environ.get("CI"))
@@ -166,7 +169,9 @@ async def client():
     Skips all dependent tests if the server is unreachable, except in CI,
     where that fails them.
     """
-    c = FloClient(FLO_ENDPOINT, namespace="default", timeout_ms=35000)
+    c = FloClient(
+        FLO_ENDPOINT, namespace="default", timeout_ms=35000, api_key=FLO_LIVE_API_KEY
+    )
     try:
         await c.connect()
     except Exception as e:

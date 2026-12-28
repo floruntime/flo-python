@@ -32,6 +32,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._api_key import not_for_this_key
 from .client import FloClient
 from .exceptions import NonRetryableError, NotFoundError, ServerError, is_connection_error
 from .retry import (
@@ -946,6 +947,9 @@ class ActionWorker(_RegisteredWorker):
             LimitError: Registering was refused at a limit (the node's memory
                 budget, say). start() fails with the limit error; a limit hit while
                 running is logged and backed off.
+            UnauthorizedError, ForbiddenError, NoNamespaceError: A request was
+                refused for the client's key, its role, or its namespace, also
+                while running.
         """
         if not self._handlers:
             raise ValueError("No action handlers registered")
@@ -968,6 +972,8 @@ class ActionWorker(_RegisteredWorker):
                 debug=self._parent_client._debug,
                 timeout_ms=worker_timeout_ms,
                 retry=self._parent_client._retry,
+                api_key=self._parent_client._api_key,
+                trusted_network=self._parent_client._trusted_network,
             )
             await self._client.connect()
 
@@ -981,6 +987,8 @@ class ActionWorker(_RegisteredWorker):
                 debug=self._parent_client._debug,
                 timeout_ms=worker_timeout_ms,
                 retry=self._parent_client._retry,
+                api_key=self._parent_client._api_key,
+                trusted_network=self._parent_client._trusted_network,
             )
             await self._result_client.connect()
             if self._stop_event.is_set():
@@ -1122,7 +1130,9 @@ class ActionWorker(_RegisteredWorker):
             except Exception as e:
                 if held:
                     self._semaphore.release()
-                # The key stays: a refusal may still have given this worker
+                if not_for_this_key(e):
+                    raise
+                # The request key stays: a refusal may still have given this worker
                 # the task (unavailable with ran unknown, say), and only the
                 # same key gets it back.
                 reason = e.reason if isinstance(e, ServerError) else None
@@ -1180,6 +1190,8 @@ class ActionWorker(_RegisteredWorker):
                             logger.warning(f"Failed to re-register worker: {reg_err}")
                         logger.info("Reconnected, resuming work")
                     except Exception as recon_err:
+                        if not_for_this_key(recon_err):
+                            raise
                         logger.error(f"Reconnect failed: {recon_err}, retrying...")
                 else:
                     d = failed.next()
@@ -1633,6 +1645,9 @@ class StreamWorker(_RegisteredWorker):
                 running is logged and backed off.
             NotFoundError: A read found no such stream. A worker that may
                 start before its stream exists catches it and starts again.
+            UnauthorizedError, ForbiddenError, NoNamespaceError: A request was
+                refused for the client's key, its role, or its namespace, also
+                while running.
         """
         logger.info(
             f"Starting stream worker (stream={self.config.stream}, "
@@ -1651,6 +1666,8 @@ class StreamWorker(_RegisteredWorker):
                 debug=self._parent_client._debug,
                 timeout_ms=worker_timeout_ms,
                 retry=self._parent_client._retry,
+                api_key=self._parent_client._api_key,
+                trusted_network=self._parent_client._trusted_network,
             )
             await self._client.connect()
 
@@ -1664,6 +1681,8 @@ class StreamWorker(_RegisteredWorker):
                 debug=self._parent_client._debug,
                 timeout_ms=worker_timeout_ms,
                 retry=self._parent_client._retry,
+                api_key=self._parent_client._api_key,
+                trusted_network=self._parent_client._trusted_network,
             )
             await self._ack_client.connect()
             if self._stop_event.is_set():
@@ -1847,10 +1866,11 @@ class StreamWorker(_RegisteredWorker):
                     # A stop or drain interrupted the read. Reconnecting would
                     # also reconnect the ack connection under the handlers.
                     break
-                if isinstance(e, NotFoundError):
+                if isinstance(e, NotFoundError) or not_for_this_key(e):
                     # No such stream: start() fails with it. Retrying would
                     # look like an empty stream; a caller that starts before
-                    # the stream exists catches it and starts again.
+                    # the stream exists catches it and starts again. A
+                    # refusal for the key, its role or namespace stays too.
                     raise
                 if is_connection_error(e):
                     logger.warning("Stream worker lost connection, reconnecting...")
@@ -1859,6 +1879,8 @@ class StreamWorker(_RegisteredWorker):
                             break
                         logger.info("Stream worker reconnected, resuming")
                     except Exception as recon_err:
+                        if not_for_this_key(recon_err):
+                            raise
                         logger.error(f"Stream worker reconnect failed: {recon_err}, retrying...")
                         await _sleep_unless_stopped(leave, 1)
                 elif is_shard_halted(e):

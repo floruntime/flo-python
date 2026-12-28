@@ -5,6 +5,7 @@ import contextlib
 import math
 import random
 from dataclasses import dataclass
+from typing import TypeGuard
 
 from .exceptions import ServerError, raise_for_status
 from .types import Ran, Reason, StatusCode
@@ -22,14 +23,17 @@ class RetryPolicy:
     a new id; the server routes it afresh. Unavailable with reason
     SHARD_HALTED is not retried: the shard takes no writes until an operator
     repairs it. Neither is outcome_pending: that write committed. Nor is
-    limit (``LimitError``): it never ran, but retrying won't clear it. Nor is
+    limit (``LimitError``), which retrying won't clear, except with reason
+    START_RATE or STARTS_BUSY, which pass in moments. Nor is
     overloaded with reason GROUP_HELD_FULL (``GroupHeldFullError``): a group
     read takes nothing new until the group or its shard has room. A full
     queue (``QueueFullError``) is retried: it drains as messages are acked.
 
     Attributes:
         max_attempts: Tries in all, the first included; 1 (or less) turns
-            retrying off.
+            retrying off. Reasons START_RATE, STARTS_BUSY and KEYS_BEHIND pass
+            in moments: they are retried for 5 seconds, or the client's
+            timeout if shorter, whatever the number of tries.
         initial_backoff_ms: Ceiling of the first wait, in milliseconds; each
             later ceiling doubles, up to ``max_backoff_ms``. Each wait is
             uniform in [0, ceiling].
@@ -72,7 +76,7 @@ def _refused_unrun(status: StatusCode, data: bytes) -> bool:
     """Whether a response is a refusal the server says it didn't run, of a
     kind worth sending again. A refusal whose body doesn't say whether it ran
     is not retried."""
-    if status not in _RETRYABLE:
+    if status not in _RETRYABLE and status != StatusCode.LIMIT:
         return False
     try:
         raise_for_status(status, data)
@@ -83,11 +87,27 @@ def _refused_unrun(status: StatusCode, data: bytes) -> bool:
     return False
 
 
+def _passes_soon(data: bytes) -> bool:
+    """Whether a refusal, by its body, is of a kind that passes in moments,
+    with nothing for anyone to do."""
+    return int.from_bytes(data[:2], "little") in (
+        Reason.START_RATE,
+        Reason.STARTS_BUSY,
+        Reason.KEYS_BEHIND,
+    )
+
+
 def is_refused_unrun(exc: BaseException) -> bool:
     """Whether exc is a refusal the server says it didn't run, of a kind worth
     trying again soon. Not a halted shard's: it takes no writes until an
     operator repairs it (see is_shard_halted). Nor a full group's (see
-    is_group_held_full)."""
+    is_group_held_full). Of the limits, only the two on starting
+    runs pass by themselves."""
+    if is_limit(exc):
+        return exc.ran == Ran.NO and exc.reason in (
+            Reason.START_RATE,
+            Reason.STARTS_BUSY,
+        )
     return (
         isinstance(exc, ServerError)
         and exc.status_code in _RETRYABLE
@@ -134,10 +154,10 @@ def is_shard_halted(exc: BaseException) -> bool:
     )
 
 
-def is_limit(exc: BaseException) -> bool:
+def is_limit(exc: BaseException) -> TypeGuard[ServerError]:
     """Whether exc is a limit refusal: the node or shard is at one of its
-    limits. Never retried by the client, as retrying won't clear it; a worker
-    loop backs off until something is deleted."""
+    limits. Retrying won't clear it, so the client does so only for the start
+    rate; a worker loop backs off until something is deleted."""
     return isinstance(exc, ServerError) and exc.status_code == StatusCode.LIMIT
 
 

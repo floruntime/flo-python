@@ -38,13 +38,16 @@ from .exceptions import (
     ConflictError,
     ConnectionFailedError,
     FloError,
+    ForbiddenError,
     GenericServerError,
     GroupHeldFullError,
     IncompleteResponseError,
     InternalServerError,
+    InvalidApiKeyError,
     InvalidChecksumError,
     InvalidEndpointError,
     InvalidMagicError,
+    KeyOffLoopbackError,
     KeyTooLargeError,
     LimitError,
     NamespaceTooLargeError,
@@ -252,7 +255,7 @@ from .worker import (
 )
 from .workflows import WorkflowOperations
 
-__version__ = "0.1.8"
+__version__ = "0.1.9"
 
 __all__ = [
     "Transaction",
@@ -312,6 +315,9 @@ __all__ = [
     "BadRequestError",
     "ConflictError",
     "UnauthorizedError",
+    "ForbiddenError",
+    "InvalidApiKeyError",
+    "KeyOffLoopbackError",
     "GroupHeldFullError",
     "OverloadedError",
     "QueueFullError",

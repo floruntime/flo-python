@@ -22,9 +22,8 @@ from flo import (
 from flo.exceptions import BadRequestError, ConflictError, NotFoundError, ValidationError
 from flo.types import Ran, Reason
 
-
-def fresh_namespace() -> str:
-    return f"sdk-live-{secrets.token_hex(4)}"
+from .conftest import FLO_LIVE_API_KEY
+from .live_names import fresh_namespace
 
 
 async def _read_until(
@@ -126,7 +125,7 @@ async def test_live_a_record_nacked_past_max_deliver_is_dead(client: FloClient) 
 
 async def test_live_a_stream_worker_handles_and_acks_each_record(client: FloClient) -> None:
     ns = fresh_namespace()
-    parent = FloClient(client._endpoint, namespace=ns, timeout_ms=35000)
+    parent = FloClient(client._endpoint, api_key=FLO_LIVE_API_KEY, namespace=ns, timeout_ms=35000)
     for i in range(3):
         await client.stream.append("events", f"e{i}".encode(), StreamAppendOptions(namespace=ns))
     seen: list[bytes] = []
@@ -215,7 +214,7 @@ async def test_live_a_stopped_worker_abandons_its_cut_short_and_unstarted_record
     client: FloClient,
 ) -> None:
     ns = fresh_namespace()
-    parent = FloClient(client._endpoint, namespace=ns, timeout_ms=35000)
+    parent = FloClient(client._endpoint, api_key=FLO_LIVE_API_KEY, namespace=ns, timeout_ms=35000)
     for i in range(3):
         await client.stream.append("events", f"e{i}".encode(), StreamAppendOptions(namespace=ns))
     started = asyncio.Event()

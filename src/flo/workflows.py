@@ -188,7 +188,8 @@ class WorkflowOperations:
 
         Each signal ends one wait: a wait takes the oldest signal of its type
         the run holds. The run keeps signals no wait has taken (at most 64;
-        one more is refused) until a wait takes them or the run ends.
+        one more is refused) until a wait takes them or the run ends. A
+        signal's type is at most 256 bytes.
         """
         opts = options or WorkflowSignalOptions()
         namespace = self._client.get_namespace(opts.namespace)

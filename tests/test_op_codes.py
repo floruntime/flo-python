@@ -9,9 +9,10 @@ from flo.types import OpCode
 def test_retired_namespace_settings_ops_are_gone() -> None:
     assert "NAMESPACE_CONFIG_SET" not in OpCode.__members__
     assert "NAMESPACE_CONFIG_GET" not in OpCode.__members__
-    for code in (0x014, 0x015):
-        with pytest.raises(ValueError):
-            OpCode(code)
+    # One of their codes is another op's now.
+    assert OpCode(0x014) is OpCode.NAMESPACE_ALTER
+    with pytest.raises(ValueError):
+        OpCode(0x015)
 
 
 def test_namespace_and_cluster_ops_have_the_servers_codes() -> None:

@@ -2,6 +2,7 @@
 handed to the next call. Runs against an in-process fake server."""
 
 import asyncio
+import socket
 import struct
 from collections.abc import AsyncIterator
 from typing import Any
@@ -14,11 +15,12 @@ from flo.exceptions import (
     BadRequestError,
     FloError,
     InvalidChecksumError,
+    LimitError,
     NotConnectedError,
     ProtocolError,
     is_connection_error,
 )
-from flo.types import HEADER_SIZE, MAGIC, TABLE_HASH, VERSION, OpCode, StatusCode
+from flo.types import HEADER_SIZE, MAGIC, TABLE_HASH, VERSION, OpCode, Reason, StatusCode
 from flo.wire import REQUEST_HEADER_FORMAT, RESPONSE_HEADER_FORMAT, compute_crc32c
 from flo.worker import ActionWorker, StreamWorker
 
@@ -320,6 +322,35 @@ async def test_server_error_for_an_unparsable_request_surfaces() -> None:
     with pytest.raises(BadRequestError, match="Invalid request"):
         await client.kv.get("k")
     assert not client.is_connected
+    server.close()
+
+
+@pytest.mark.parametrize("before_the_request", [True, False])
+async def test_a_refused_connection_says_why_despite_the_reset(before_the_request: bool) -> None:
+    # The server answers with id 0 and closes with the request unread, so
+    # the client's connection is reset, before or after it writes.
+    async def refuse(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not before_the_request:
+            await reader.readexactly(1)
+        writer.write(_response(0, b"\x2b\x00\x00too many", StatusCode.LIMIT))
+        await writer.drain()
+        await asyncio.sleep(0.05)
+        sock = writer.get_extra_info("socket")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        writer.transport.abort()
+
+    server = await asyncio.start_server(refuse, "127.0.0.1", 0)
+    client = FloClient(f"127.0.0.1:{server.sockets[0].getsockname()[1]}", timeout_ms=1000)
+    await client.connect()
+    if before_the_request:
+        await asyncio.sleep(0.2)
+    with pytest.raises(LimitError, match="too many") as caught:
+        await client.kv.get("k")
+    assert caught.value.reason == Reason.CONNECTIONS_PER_ADDRESS
+    # Said once; after that the client is just not connected.
+    with pytest.raises(NotConnectedError):
+        await client.kv.get("k")
+    await client.close()
     server.close()
 
 

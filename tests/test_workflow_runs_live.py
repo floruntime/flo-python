@@ -1,7 +1,6 @@
 """Workflow runs on a multi-shard server: a run list pages through every run
 once, newest first, and a run started with the caller's id is found by it."""
 
-import secrets
 import uuid
 
 import pytest
@@ -19,6 +18,8 @@ from flo import (
 )
 from flo.exceptions import BadRequestError, ConflictError, NotFoundError
 from flo.types import Reason
+
+from .live_names import fresh_namespace
 
 LIMIT = 3
 
@@ -42,10 +43,6 @@ start:
     success: Approved
     timeout: Rejected
 """
-
-
-def fresh_namespace() -> str:
-    return f"py-runs-{secrets.token_hex(4)}"
 
 
 async def create(client: FloClient, ns: str, name: str) -> None:

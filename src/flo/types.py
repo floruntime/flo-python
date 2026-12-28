@@ -14,12 +14,12 @@ from typing import Any, Generic, Optional, TypeVar
 # =============================================================================
 
 MAGIC: int = 0x004F4C46  # "FLO\0" in little-endian
-VERSION: int = 0x03
+VERSION: int = 0x04
 # The hash of the op table this SDK was built for, written into every request
 # header. A server built from another table refuses the request, and its
 # answers carry its own hash, which this SDK refuses. CI's live tests run
 # against the flo commit in .github/flo-ref.env: change both in one commit.
-TABLE_HASH: int = 0x3D5D24F04B93FE12
+TABLE_HASH: int = 0xC84007E59C007F95
 # Response header flag: a shard that can't apply its next entry (halted at
 # it, or blocked reading it from disk) answered a read from its state just
 # before that entry. The read succeeded.
@@ -103,6 +103,51 @@ class Reason(IntEnum):
     # A run delete named a run that hasn't ended (BadRequestError): delete an
     # action run once it ends, cancel a workflow run first.
     RUN_LIVE = 39
+    # Status limit: the namespace's run history on this shard is at its part
+    # of the quota, or this run's could pass it. Delete ended runs, or raise
+    # the quota.
+    HISTORY_QUOTA = 40
+    # Status limit: runs are being started faster than the namespace's start
+    # rate allows. The client sends the start again after a short wait, as it
+    # does for overloaded.
+    START_RATE = 41
+    # Status limit: the namespace's runs are at its limit on this shard, or
+    # the shard's memory for runs is full. Delete runs to start more, or
+    # retry later.
+    MEMORY_SHARE = 42
+    # Status limit: this client's address already holds as many connections
+    # as one address may. The server says so on the new connection and
+    # closes it. Close some, or ask the operator to raise
+    # max_connections_per_address.
+    CONNECTIONS_PER_ADDRESS = 43
+    # On keys and grants: what was asked for isn't known to be on the node's
+    # disk yet, so a crash now could undo it. Ask again before relying on
+    # it.
+    UNSAVED = 44
+    # Status overloaded: a write sent earlier on this connection hasn't
+    # applied yet, so this request was not run. The client retries it; the
+    # write is answered on its own.
+    EARLIER_WRITE = 45
+    # Status limit: the shard is starting runs as fast as it may, for all its
+    # namespaces together. The client sends the start again after a short
+    # wait, as it does for overloaded.
+    STARTS_BUSY = 46
+    # Status unauthorized: the server asks for a key and this connection sent
+    # none.
+    NO_KEY = 47
+    # Status unauthorized: the key isn't one that works here. The operator can
+    # see why; the answer doesn't say.
+    BAD_KEY = 48
+    # Status unavailable: the key is newer than what this shard has of the
+    # keys. The client retries it.
+    KEY_NOT_VISIBLE = 49
+    # Status unavailable: the shard can't judge keys until it has the newest
+    # list of them: it just started, or one was just revoked. The client
+    # retries it.
+    KEYS_BEHIND = 50
+    # Status forbidden: the key may act on the namespace, but its role there
+    # is too low for this.
+    ROLE_TOO_LOW = 51
 
     @classmethod
     def _missing_(cls, value: object) -> "Reason | None":
@@ -180,14 +225,31 @@ class OpCode(IntEnum):
 
     # ── System (0x000 – 0x00F) ──
     PING = 0x000
+    #: What the server makes of the connection's key.
+    SYSTEM_AUTH = 0x005
 
     # ── Namespace (0x010 – 0x02F) ──
     NAMESPACE_CREATE = 0x010
     NAMESPACE_DELETE = 0x011
     NAMESPACE_LIST = 0x012
     NAMESPACE_INFO = 0x013
+    NAMESPACE_ALTER = 0x014
     # Sent by one shard to another, never by a client.
     NAMESPACE_ENSURE = 0x016
+
+    # Keys and who holds them: served on the server's admin socket alone.
+    AUTH_PRINCIPAL_CREATE = 0x050
+    AUTH_PRINCIPAL_DISABLE = 0x051
+    AUTH_PRINCIPAL_ENABLE = 0x052
+    AUTH_PRINCIPAL_DELETE = 0x053
+    AUTH_KEY_CREATE = 0x054
+    AUTH_KEY_REVOKE = 0x055
+    AUTH_KEY_DELETE = 0x056
+    AUTH_GRANT = 0x057
+    AUTH_UNGRANT = 0x058
+    AUTH_LIST = 0x059
+    AUTH_WOULD_DENY = 0x05A
+    AUTH_DENY_KEY = 0x05B
 
     # ── Cluster (0x030 – 0x04F) ──
     CLUSTER_STATUS = 0x030
@@ -281,6 +343,7 @@ class OpCode(IntEnum):
     ACTION_INFO = 0x30F
     ACTION_HISTORY = 0x310
     ACTION_RUN_DELETE = 0x311
+    ACTION_RUNS_DELETE = 0x312
 
     # ── Workers (0x320 – 0x33F) ──
     WORKER_REGISTER = 0x320
@@ -303,6 +366,7 @@ class OpCode(IntEnum):
     WORKFLOW_ENABLE = 0x349
     WORKFLOW_LIST_DEFINITIONS = 0x34A
     WORKFLOW_RUN_DELETE = 0x34B
+    WORKFLOW_RUNS_DELETE = 0x34C
 
     # ── Processing (0x360 – 0x37F) ──
     PROCESSING_SUBMIT = 0x360
@@ -336,8 +400,10 @@ class StatusCode(IntEnum):
     # missing key.
     NO_NAMESPACE = 14
     # The node or shard is at one of its limits; the reason names which. It
-    # never ran, and retrying won't clear it.
+    # never ran, and retrying won't clear it, save for START_RATE and STARTS_BUSY.
     LIMIT = 15
+    # The key's role on the namespace is too low for the request.
+    FORBIDDEN = 16
 
     @classmethod
     def _missing_(cls, value: object) -> "StatusCode | None":
@@ -375,6 +441,7 @@ class StatusCode(IntEnum):
             ),
             StatusCode.NO_NAMESPACE: "Namespace not found",
             StatusCode.LIMIT: "At a limit: delete something first",
+            StatusCode.FORBIDDEN: "Forbidden: the key's role on the namespace is too low",
         }
         return messages.get(self, f"Unknown status {int(self)}")
 

@@ -3,7 +3,6 @@ live server: a fresh namespace per run, so a resend from an earlier run can't
 be what answers."""
 
 import dataclasses
-import secrets
 import time
 
 import pytest
@@ -31,9 +30,7 @@ from flo import (
 from flo.exceptions import BadRequestError, NotFoundError
 from flo.types import Reason, TaskAssignment
 
-
-def fresh_namespace() -> str:
-    return f"sdk-live-{secrets.token_hex(4)}"
+from .live_names import fresh_namespace
 
 
 async def _await(client: FloClient, ns: str, key: bytes | None = None) -> TaskAssignment:
@@ -158,7 +155,9 @@ async def test_live_list_runs_pages_newest_first_and_a_run_is_deleted_once_it_en
     ns = fresh_namespace()
     await client.action.register("echo", ActionType.USER, ActionRegisterOptions(namespace=ns))
     ids = [
-        (await client.action.invoke("echo", str(i).encode(), ActionInvokeOptions(namespace=ns))).run_id
+        (
+            await client.action.invoke("echo", str(i).encode(), ActionInvokeOptions(namespace=ns))
+        ).run_id
         for i in range(5)
     ]
     task = await _await(client, ns)

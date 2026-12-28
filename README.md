@@ -20,7 +20,7 @@ async def main():
         # KV operations
         await client.kv.put("user:123", b"John Doe")
         value = await client.kv.get("user:123")
-        print(f"Got: {value.decode()}")
+        print(f"Got: {value.value.decode()}")
 
         # Queue operations
         seq = await client.queue.enqueue("tasks", b'{"task": "process"}')
@@ -40,6 +40,40 @@ asyncio.run(main())
 - **Async/await**: Native asyncio support for high-performance applications
 - **Type hints**: Full type annotations for IDE support
 
+## Keys
+
+A server that asks for keys refuses a client without one. Make a key with
+`flo auth key create` on the server, and give it to the client:
+
+```python
+client = FloClient("localhost:9000", api_key=key)
+```
+
+Without `api_key` the client uses `FLO_API_KEY`, if set. Text that isn't a key
+raises `InvalidApiKeyError` when the client is made. The client's workers
+present the same key.
+
+`connect()` waits until the server has judged the key. One it refuses raises
+`UnauthorizedError` at once. One it doesn't know yet is asked about for up to 5
+seconds, then raises `UnavailableError`: connecting again may work.
+
+The connection isn't encrypted, so the client sends a key only to a loopback
+address. To reach a server on another host, use a tunnel that ends on the
+client's machine. If only trusted hosts can reach the network between them, pass
+`trusted_network=True` or set `FLO_PLAINTEXT_CLIENTS=trusted-network`. Otherwise
+`connect()` raises `KeyOffLoopbackError`, and nothing is sent.
+
+A request refused for its key (`UnauthorizedError`), its role
+(`ForbiddenError`) or its namespace (`NoNamespaceError`) is never sent again,
+and a worker that gets one stops: `start()` raises the error.
+
+## Order of requests
+
+A request sees every write that the same connection sent before it to the same
+name on the same shard. No order is promised between different names, shards or
+connections: where it matters, wait for the first answer before sending the next
+request.
+
 ## KV Operations
 
 ### Get
@@ -50,7 +84,7 @@ from flo import GetOptions, WaitFor
 # Simple get
 value = await client.kv.get("key")
 if value is not None:
-    print(value.decode())
+    print(value.value.decode())
 
 # Wait up to 2 seconds for the key to exist (answers at once if it does)
 # (wait_ms is at most 300000; the client waits timeout_ms on top of it;
@@ -327,18 +361,12 @@ from flo import StreamAppendOptions
 
 # Simple append
 result = await client.stream.append("events", b'{"event": "click", "user": "123"}')
-print(f"Appended at offset {result.offset}, timestamp {result.timestamp}")
+print(f"Appended at {result.id.timestamp_ms}-{result.id.sequence}")
 
-# Append with partition key (for ordered processing within partition)
+# Append with headers
 result = await client.stream.append(
     "events", payload,
-    StreamAppendOptions(partition_key="user-123")
-)
-
-# Append with client-provided timestamp
-result = await client.stream.append(
-    "events", payload,
-    StreamAppendOptions(timestamp=1699999999000)
+    StreamAppendOptions(headers={"source": "web"})
 )
 ```
 
@@ -984,6 +1012,7 @@ client = FloClient(
     timeout_ms=5000,        # Connection and operation timeout
     debug=True,             # Enable debug logging
     retry=RetryPolicy(),    # Retries of refused, not-run requests (the default)
+    api_key=key,            # Key to present (default: FLO_API_KEY)
 )
 ```
 
@@ -1032,17 +1061,20 @@ A call that times out (`RequestTimeoutError`, also an `asyncio.TimeoutError`) or
 | Error | Description |
 |-------|-------------|
 | `NotFoundError` | Key or resource not found |
-| `NoNamespaceError` | Status `NO_NAMESPACE` (14), not a `NotFoundError`: a read, list or scan in a namespace that was never created (a write creates it) |
+| `NoNamespaceError` | Status `NO_NAMESPACE` (14), not a `NotFoundError`: a read, list or scan in a namespace that was never created (a write creates it), or the key has no role on it |
 | `BadRequestError` | Invalid request parameters |
 | `ConflictError` | CAS version mismatch, a failed condition, and the like (the reason says which) |
 | `StaleReportError` | A `ConflictError` with reason `STALE_REPORT`: an action complete, fail or touch for a delivery the run has moved on from (the message says how) |
-| `UnauthorizedError` | Authentication failed |
+| `UnauthorizedError` | The server asks for a key and the client has none (reason `NO_KEY`), or its key doesn't work there (`BAD_KEY`) |
+| `ForbiddenError` | Status `FORBIDDEN` (16): the key's role on the namespace is too low for the request |
+| `InvalidApiKeyError` | `api_key` or `FLO_API_KEY` isn't a Flo key |
+| `KeyOffLoopbackError` | The client has a key and the server isn't on this machine; nothing was sent |
 | `OverloadedError` | Server is overloaded, and the client's retries ran out |
 | `QueueFullError` | An `OverloadedError` with reason `QUEUE_FULL`: an enqueue found the queue, or its shard's queues and groups, at their caps, and the client's retries ran out |
 | `GroupHeldFullError` | An `OverloadedError` with reason `GROUP_HELD_FULL`: a group read took nothing new because the group is at its cap (records out and dead together) or the shard's queues and groups are at theirs. Never retried |
 | `UnavailableError` | No leader, or the shard isn't taking writes or is offline, and the client's retries ran out (the message says why, and whether an operator must act first) |
 | `StaleNotFoundError` | A `NotFoundError` from a node that may be behind (a halted or read-blocked shard, or a follower that couldn't reach the leader): `kv.get` or `kv.json_get` found no key, or `stream.read`, `ts.read` or `ts.iter_points` no stream or series, but it may exist. Read again rather than treat it as gone |
-| `LimitError` | Status `LIMIT` (15): the node or shard is at one of its limits; `reason` says which (today `MEMORY_BUDGET`). It didn't run. Terminal, never retried (see below) |
+| `LimitError` | Status `LIMIT` (15): the node or shard is at one of its limits; `reason` says which. It didn't run. Retried only for `START_RATE` and `STARTS_BUSY` (see below) |
 | `OutcomePendingError` | The write committed but hasn't applied: its shard halted at or before it (reason `SHARD_HALTED`, ran `UNKNOWN`; the message says whether it applies when the shard resumes). Never retried |
 | `InternalServerError` | Server internal error; not retryable (may mean committed but not applied) |
 | `GenericServerError` | Any other error status, including one this SDK doesn't know (`status_code` carries it) |
@@ -1071,10 +1103,14 @@ back from disk. A group read refused this way leased nothing, so sending the
 same one again is safe; the stream worker's read loop does so with a backoff,
 without logging an error.
 
-A `LimitError` is never retried: the node or shard is at one of its limits
-(today, a write past its node's memory budget, `MEMORY_BUDGET`, such as
-registering an action), and retrying won't clear it. Deleting something, or
-giving the node more memory, clears it. For a worker, start() fails with the limit error; a limit hit while running is logged and backed off.
+A `LimitError` comes straight back: the node or shard is at one of its limits,
+and retrying won't clear it. Deleting something, or the operator raising the
+limit, does. The exceptions are reasons `START_RATE`, a run started faster
+than the start rate allows, and `STARTS_BUSY`, a shard starting runs as fast as
+it may. They pass in moments, as does `KEYS_BEHIND`, a server still reading its
+keys: the client retries these three for up to 5 seconds, or its timeout if
+shorter, whatever `max_attempts` is (1 still turns retrying off), then raises
+the refusal. For a worker, start() fails with the limit error; a limit hit while running is logged and backed off.
 The poll and touch loops log it once per reason, at error, and back off (up
 to 30 s) until it clears. A stream worker's read loop does the same for
 `GroupHeldFullError`, until the group or the shard has room again.

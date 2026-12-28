@@ -169,7 +169,7 @@ class TestSerializeRequest:
         assert request_id == 42
         assert op_code == OpCode.KV_GET
         assert flags == 0
-        assert table_hash == 0x3D5D24F04B93FE12
+        assert table_hash == 0xC84007E59C007F95
 
     def test_table_op_payload_is_namespace_key_body(self) -> None:
         request = serialize_request(
@@ -289,7 +289,7 @@ class TestParseResponse:
 
     def test_an_answer_from_another_protocol_or_table_is_refused(self) -> None:
         cases = [
-            (1, 0, "server protocol 1, client protocol 3: upgrade the client"),
+            (1, 0, "server protocol 1, client protocol 4: upgrade the client"),
             (
                 VERSION,
                 TABLE_HASH + 1,

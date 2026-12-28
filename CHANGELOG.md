@@ -5,9 +5,35 @@ All notable changes to the Flo Python SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.9] - 2026-12-27
 
-The server's op table hash is now `0x3d5d24f04b93fe12`, the hash of flo `bf2204b2` (v0.1.0-dev.24); this SDK and older servers refuse each other.
+Works with flo v0.1.0-dev.25.
+
+- Clients from before this release don't work with flo v0.1.0-dev.25, nor this
+  one with an older server: upgrade the server and the SDK together.
+- New reasons: `Reason.HISTORY_QUOTA` (40), `START_RATE` (41), `MEMORY_SHARE`
+  (42), `CONNECTIONS_PER_ADDRESS` (43), `UNSAVED` (44), `EARLIER_WRITE`
+  (45), `STARTS_BUSY` (46), `NO_KEY` (47), `BAD_KEY` (48), `KEY_NOT_VISIBLE` (49),
+  `KEYS_BEHIND` (50) and `ROLE_TOO_LOW` (51).
+- `api_key` sets the key the client presents when it connects; without it the
+  client uses `FLO_API_KEY`. `connect()` and `reconnect()` wait until the server
+  has judged the key: a refused key raises `UnauthorizedError` at once, and one
+  the server doesn't know yet is asked about for up to 5 seconds. A key goes only to a loopback address unless
+  `trusted_network=True` or `FLO_PLAINTEXT_CLIENTS=trusted-network` says the
+  network is trusted. New errors: `InvalidApiKeyError`, `KeyOffLoopbackError`,
+  and `ForbiddenError` for a role that is too low (`StatusCode.FORBIDDEN`, 16).
+- A worker stops, and `start()` raises the error, when its polls are refused for
+  the key, its role or its namespace. Before, it kept asking.
+- The client sends a request refused by the start rate (41), a busy shard (46)
+  or a server still reading its keys (50) again for up to 5 seconds, or its
+  timeout if shorter, then raises the refusal. Every other `limit` comes
+  straight back.
+- A connection the server won't take (`Reason.CONNECTIONS_PER_ADDRESS`) raises
+  the server's error from the first call. It could be a bare
+  `ConnectionResetError` before. A connection reset during a call is now
+  `UnexpectedEofError`.
+
+The server's op table hash is now `0xc84007e59c007f95`, the hash of flo v0.1.0-dev.25; this SDK and older servers refuse each other.
 
 ### Added
 

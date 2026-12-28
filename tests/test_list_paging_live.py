@@ -1,7 +1,6 @@
 """Lists that span several pages on a multi-shard server come back whole: every
 name once, paging only by has_more and the cursor, never by a short page."""
 
-import secrets
 from collections.abc import Awaitable, Callable
 
 from flo import (
@@ -17,14 +16,12 @@ from flo import (
     WorkflowListDefinitionsOptions,
 )
 
+from .live_names import fresh_namespace
+
 LIMIT = 3
 
 # One page: its names, and the cursor for the next (None on the last).
 Page = tuple[list[str], bytes | None]
-
-
-def fresh_namespace() -> str:
-    return f"py-paging-{secrets.token_hex(4)}"
 
 
 async def page_all(fetch: Callable[[bytes | None], Awaitable[Page]]) -> list[str]:

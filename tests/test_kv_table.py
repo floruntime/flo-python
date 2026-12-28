@@ -139,7 +139,7 @@ def test_answers_decode_whole_or_not_at_all() -> None:
 def test_new_reasons_are_known() -> None:
     # 33..35 are gone: the server dropped its count caps on actions and
     # workflows, and refuses past memory with MEMORY_BUDGET.
-    assert [r.value for r in Reason if r.value >= 13] == [*range(13, 33), *range(36, 40)]
+    assert [r.value for r in Reason if r.value >= 13] == [*range(13, 33), *range(36, 52)]
     assert Reason(18).name == "KEYS_NOT_COLOCATED"
     assert (Reason(27).name, Reason(28).name) == ("WORKER_UNHEALTHY", "WORKER_DRAINING")
     assert Reason(29).name == "SHARD_HALTED"

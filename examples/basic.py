@@ -35,7 +35,7 @@ async def kv_example(client: FloClient) -> None:
     # Get a value
     value = await client.kv.get("user:1")
     if value:
-        print(f"Got 'user:1' = '{value.decode()}'")
+        print(f"Got 'user:1' = '{value.value.decode()}'")
 
     # Get non-existent key
     value = await client.kv.get("user:999")
