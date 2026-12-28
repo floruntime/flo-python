@@ -3,7 +3,6 @@ handler's complete or ack is sent before the connections close, and a
 stream worker's unstarted records are handed back."""
 
 import asyncio
-import secrets
 
 from flo import (
     ActionInvokeOptions,
@@ -16,9 +15,8 @@ from flo import (
     StreamGroupReadOptions,
 )
 
-
-def fresh_namespace() -> str:
-    return f"sdk-live-{secrets.token_hex(4)}"
+from .conftest import FLO_LIVE_API_KEY
+from .live_names import fresh_namespace
 
 
 async def test_live_action_worker_close_sends_the_running_actions_complete(
@@ -28,7 +26,7 @@ async def test_live_action_worker_close_sends_the_running_actions_complete(
     await client.action.register(
         "slow", ActionType.USER, ActionRegisterOptions(namespace=ns, timeout_ms=30_000)
     )
-    parent = FloClient(client._endpoint, namespace=ns)
+    parent = FloClient(client._endpoint, api_key=FLO_LIVE_API_KEY, namespace=ns)
     started = asyncio.Event()
 
     async def slow(ctx) -> bytes:  # type: ignore[no-untyped-def]
@@ -57,7 +55,7 @@ async def test_live_stream_worker_close_acks_the_running_and_hands_back_the_rest
     ns = fresh_namespace()
     for i in range(3):
         await client.stream.append("events", f"e{i}".encode(), StreamAppendOptions(namespace=ns))
-    parent = FloClient(client._endpoint, namespace=ns, timeout_ms=35000)
+    parent = FloClient(client._endpoint, api_key=FLO_LIVE_API_KEY, namespace=ns, timeout_ms=35000)
     started = asyncio.Event()
     seen: list[bytes] = []
 

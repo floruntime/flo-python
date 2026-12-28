@@ -10,6 +10,8 @@ import pytest
 from flo import FloClient, StreamDeleteOptions, StreamReadOptions, TSReadOptions, TSWriteOptions
 from flo.exceptions import NotFoundError
 
+from .conftest import FLO_LIVE_API_KEY
+
 
 def _name(kind: str) -> str:
     return f"py-nf-{kind}-{secrets.token_hex(4)}"
@@ -36,7 +38,7 @@ async def test_live_a_blocking_read_of_a_missing_stream_waits_for_its_first_appe
     client: FloClient,
 ) -> None:
     stream = _name("block")
-    reader = FloClient(client._endpoint, namespace=client.namespace)
+    reader = FloClient(client._endpoint, api_key=FLO_LIVE_API_KEY, namespace=client.namespace)
     await reader.connect()
     try:
         read = asyncio.create_task(reader.stream.read(stream, StreamReadOptions(block_ms=5000)))

@@ -8,9 +8,11 @@ import pytest
 from flo import FloClient, GetOptions, PutOptions, StreamInfoOptions
 from flo.exceptions import NoNamespaceError, NotFoundError
 
+from .live_names import fresh_namespace
+
 
 async def test_stream_info_of_an_unknown_stream_is_not_found(client: FloClient) -> None:
-    ns = f"py-missing-{secrets.token_hex(4)}"
+    ns = fresh_namespace()
     # The namespace exists, so the refusal is about the stream.
     await client.kv.put("k", b"v", PutOptions(namespace=ns))
     with pytest.raises(NotFoundError):

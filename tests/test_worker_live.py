@@ -30,6 +30,7 @@ from flo.worker import ActionContext, ActionWorker, StreamContext
 from .conftest import IN_CI
 
 FLO_EXPIRY_ENDPOINT = os.environ.get("FLO_EXPIRY_ENDPOINT")
+FLO_LIVE_API_KEY = os.environ.get("FLO_LIVE_API_KEY") or None
 
 
 def _three_free_ports() -> int:
@@ -43,7 +44,7 @@ def _three_free_ports() -> int:
                 a.bind(("127.0.0.1", port + 1))
                 b.bind(("127.0.0.1", port + 2))
             return port
-        except OSError:
+        except (OSError, OverflowError):  # taken, or past the last port
             continue
 
 
@@ -65,6 +66,7 @@ async def _own_server(
                 binary,
                 "server",
                 "start",
+                "--dev",  # serves a client without a key
                 "--port",
                 str(port),
                 "--data-dir",
@@ -154,7 +156,7 @@ async def expiry_client():
         if IN_CI:
             pytest.fail("FLO_EXPIRY_ENDPOINT is not set")
         pytest.skip("FLO_EXPIRY_ENDPOINT is not set")
-    c = FloClient(FLO_EXPIRY_ENDPOINT, namespace="default")
+    c = FloClient(FLO_EXPIRY_ENDPOINT, namespace="default", api_key=FLO_LIVE_API_KEY)
     await c.connect()
     yield c
     await c.close()

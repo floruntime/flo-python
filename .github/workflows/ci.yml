@@ -89,6 +89,11 @@ jobs:
           cd "$RUNNER_TEMP"
           chmod +x flo-bin/bin/flo
           echo "FLO_BINARY=$RUNNER_TEMP/flo-bin/bin/flo" >> "$GITHUB_ENV"
+          # The first admin's key on both servers, and the live tests' own.
+          FLO_ADMIN_KEY=$(./flo-bin/bin/flo auth key generate)
+          echo "::add-mask::$FLO_ADMIN_KEY"
+          echo "FLO_LIVE_API_KEY=$FLO_ADMIN_KEY" >> "$GITHUB_ENV"
+          export FLO_ADMIN_KEY
           echo "FLO_OPS_JSON=$RUNNER_TEMP/flo-bin/gen/ops.json" >> "$GITHUB_ENV"
           mkdir -p flo-data flo-expiry-data
           ./flo-bin/bin/flo server start --port 4453 --data-dir "$RUNNER_TEMP/flo-data" --shards 12 > flo-server.log 2>&1 &
@@ -104,6 +109,17 @@ jobs:
             done
             echo "flo server on $port did not start"; cat flo-server.log flo-expiry-server.log; exit 1
           done
+      # The server's operator makes them: a client with a key may make only 32
+      # itself, fewer than there are tests.
+      - name: Make the live tests' namespaces
+        run: |
+          cd "$RUNNER_TEMP"
+          made=
+          for i in $(seq 1 120); do
+            ./flo-bin/bin/flo ns create "live-$i" --data-dir "$RUNNER_TEMP/flo-data" > /dev/null
+            made=$made,live-$i
+          done
+          echo "FLO_LIVE_NAMESPACES=${made#,}" >> "$GITHUB_ENV"
       - name: Run tests
         # CI=1 turns a missing server into a failure, not a skip; FLO_BINARY
         # runs the version test against the pinned flo, FLO_OPS_JSON the

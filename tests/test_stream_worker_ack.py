@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from flo import FloClient
+from flo import client as client_mod
 from flo import worker as worker_mod
 from flo.exceptions import UnexpectedEofError, is_connection_error
 from flo.types import HEADER_SIZE, MAGIC, TABLE_HASH, VERSION, OpCode, StatusCode, StreamID
@@ -184,13 +185,13 @@ async def test_stop_does_not_reconnect_under_draining_handlers(
 ) -> None:
     # stop() interrupts the poll read. Reconnecting then would also reopen
     # the ack connection while the handlers below are about to ack.
-    open_connection = asyncio.open_connection
+    open_connection = client_mod._open
 
     async def slow_open_connection(*args: Any, **kw: Any) -> Any:
         await asyncio.sleep(0.05)
         return await open_connection(*args, **kw)
 
-    monkeypatch.setattr(asyncio, "open_connection", slow_open_connection)
+    monkeypatch.setattr(client_mod, "_open", slow_open_connection)
     n = 3
     fake = FakeStreamServer(hold=5.0, count=n)
     server, port = await _serve(fake)

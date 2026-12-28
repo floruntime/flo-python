@@ -6,7 +6,6 @@ NOT_IDLE ones; an alter works on a stream an append made, and clears a
 retention bound."""
 
 import asyncio
-import secrets
 
 import pytest
 
@@ -39,9 +38,7 @@ from flo.exceptions import BadRequestError, ConflictError, NotFoundError, Valida
 from flo.types import OpCode, OptionTag
 from flo.wire import OptionsBuilder
 
-
-def fresh_namespace() -> str:
-    return f"sdk-live-{secrets.token_hex(4)}"
+from .live_names import fresh_namespace
 
 
 async def _dead_queue(client: FloClient, ns: str, bodies: list[bytes]) -> list[int]:

@@ -302,6 +302,21 @@ def serialize_request(
     return header + payload_bytes
 
 
+# Header flag: the payload ends with the client's key.
+_REQUEST_HAS_KEY = 0x01
+
+
+def with_key(request: bytes, key: str) -> bytes:
+    """``request`` with the client's key at its end. One request per
+    connection carries it, the first."""
+    frame = bytearray(request + key.encode("ascii"))
+    struct.pack_into("<I", frame, 4, len(frame) - HEADER_SIZE)
+    frame[23] |= _REQUEST_HAS_KEY
+    crc = compute_crc32c(bytes(frame[:HEADER_SIZE]), bytes(frame[HEADER_SIZE:]))
+    struct.pack_into("<I", frame, 16, crc)
+    return bytes(frame)
+
+
 # =============================================================================
 # Response Parsing
 # =============================================================================

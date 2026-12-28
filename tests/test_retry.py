@@ -5,12 +5,14 @@ server."""
 import asyncio
 import logging
 import struct
+import time
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from flo import FloClient, RetryPolicy
+from flo import client as client_mod
 from flo import retry as retry_mod
 from flo.exceptions import (
     BadRequestError,
@@ -564,3 +566,67 @@ async def test_start_fails_on_a_terminal_refusal_after_one_request(refused_op: i
     assert raised.value.reason == Reason.FIELD_TOO_LONG
     assert fake.ops.count(refused_op) == 1
     assert OpCode.ACTION_AWAIT not in fake.ops and OpCode.STREAM_GROUP_READ not in fake.ops
+
+
+@pytest.mark.parametrize(
+    ("reason", "refused", "sent"),
+    [
+        # Far more tries than max_attempts: these are retried by time.
+        (Reason.START_RATE, 20, 21),
+        (Reason.STARTS_BUSY, 20, 21),
+        (Reason.START_RATE, 10**9, None),
+        (Reason.STARTS_BUSY, 10**9, None),
+        (Reason.MEMORY_BUDGET, 100, 1),
+        (Reason.HISTORY_QUOTA, 100, 1),
+        (Reason.MEMORY_SHARE, 100, 1),
+    ],
+)
+async def test_of_the_limits_only_those_on_starts_are_retried(
+    monkeypatch: pytest.MonkeyPatch, reason: Reason, refused: int, sent: int | None
+) -> None:
+    monkeypatch.setattr(client_mod, "_PASSES_WITHIN_S", 0.1 if sent is None else 5.0)
+    fake = _Scripted(lambda n, _op, rid: _limit(rid, reason) if n < refused else _kv_value(rid))
+    server, addr = await fake.serve()
+    client = await FloClient(addr, timeout_ms=1000, retry=_FAST).connect()
+    try:
+        began = time.monotonic()
+        if refused == 20:
+            result = await client.kv.get("k")
+            assert result is not None
+        else:
+            with pytest.raises(LimitError) as got:
+                await client.kv.get("k")
+            assert got.value.reason == reason
+        if sent is None:
+            assert time.monotonic() - began >= 0.09
+        else:
+            assert len(fake.ids) == sent
+    finally:
+        await client.close()
+        await fake.shut(server)
+
+
+async def test_a_refused_connection_says_why() -> None:
+    """A server that won't take a connection says so at once, with id 0, and
+    closes it: the first call raises its error, not a timeout."""
+    closed = asyncio.Event()
+
+    async def refuse(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(_limit(0, Reason.CONNECTIONS_PER_ADDRESS))
+        writer.close()
+        closed.set()
+
+    server = await asyncio.start_server(refuse, "127.0.0.1", 0)
+    addr = f"127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    client = await FloClient(addr, timeout_ms=1000, retry=_FAST).connect()
+    try:
+        await closed.wait()
+        await asyncio.sleep(0.02)
+        with pytest.raises(LimitError) as got:
+            await client.kv.get("k")
+        assert got.value.reason == Reason.CONNECTIONS_PER_ADDRESS
+        assert not client.is_connected
+    finally:
+        await client.close()
+        server.close()
+        await server.wait_closed()

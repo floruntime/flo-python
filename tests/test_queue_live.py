@@ -4,7 +4,6 @@ dequeue's delivery."""
 
 import asyncio
 import dataclasses
-import secrets
 
 from flo import (
     DequeueOptions,
@@ -17,9 +16,7 @@ from flo import (
     QueueReportOptions,
 )
 
-
-def fresh_namespace() -> str:
-    return f"sdk-live-{secrets.token_hex(4)}"
+from .live_names import fresh_namespace
 
 
 async def test_live_a_completed_message_is_gone_and_an_expired_one_comes_back(
